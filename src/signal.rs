@@ -25,6 +25,9 @@ pub enum SourceError {
     #[error("o comando terminou com erro ({0})")]
     CommandFailed(String),
 
+    #[error("nenhuma interface WiFi encontrada")]
+    NoInterface,
+
     #[error("RSSI não encontrado na saída (o WiFi está conectado?)")]
     RssiNotFound,
 

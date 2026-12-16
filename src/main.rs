@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use wifi_motion::corewlan::CoreWlanSource;
 use wifi_motion::detector::MotionDetector;
 use wifi_motion::mac::MacWifiSource;
 use wifi_motion::signal::{SignalSource, SourceError};
@@ -23,12 +24,19 @@ fn run(mut source: impl SignalSource, mut detector: MotionDetector) -> Result<()
 }
 
 fn main() -> Result<(), SourceError> {
-    if std::env::args().any(|a| a == "--live") {
-        // Janela menor: a leitura real é bem mais lenta que os 10 Hz simulados.
-        run(MacWifiSource::new(), MotionDetector::new(10, 2.5))
-    } else {
-        let source =
-            SimulatedSource::new(42).with_motion(Duration::from_secs(20)..Duration::from_secs(40));
-        run(source, MotionDetector::new(20, 2.5))
+    let arg = std::env::args().nth(1);
+
+    match arg.as_deref() {
+        Some("--live") => {
+            // 5 leituras por segundo; janela de 25 amostras (~5 s).
+            let source = CoreWlanSource::new(Duration::from_millis(200));
+            run(source, MotionDetector::new(25, 2.5))
+        }
+        Some("--profiler") => run(MacWifiSource::new(), MotionDetector::new(10, 2.5)),
+        _ => {
+            let source = SimulatedSource::new(42)
+                .with_motion(Duration::from_secs(20)..Duration::from_secs(40));
+            run(source, MotionDetector::new(20, 2.5))
+        }
     }
 }
