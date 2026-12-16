@@ -28,6 +28,12 @@ pub enum SourceError {
     #[error("nenhuma interface WiFi encontrada")]
     NoInterface,
 
+    #[error("erro de I/O: {0}")]
+    Io(#[from] io::Error),
+
+    #[error("linha {line} do CSV inválida: {reason}")]
+    InvalidCsv { line: usize, reason: String },
+
     #[error("RSSI não encontrado na saída (o WiFi está conectado?)")]
     RssiNotFound,
 
