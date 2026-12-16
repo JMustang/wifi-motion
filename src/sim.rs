@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use crate::signal::{Sample, SignalSource};
+use crate::signal::{Sample, SignalSource, SourceError};
 
 /// Gerador pseudoaleatório xorshift64: pequeno, rápido e determinístico.
 struct XorShift64(u64);
@@ -83,9 +83,9 @@ impl SimulatedSource {
 }
 
 impl SignalSource for SimulatedSource {
-    fn next_sample(&mut self) -> Option<Sample> {
+    fn next_sample(&mut self) -> Result<Option<Sample>, SourceError> {
         if self.tick >= self.total_ticks {
-            return None;
+            return Ok(None);
         }
 
         let timestamp = self.interval * self.tick;
@@ -100,10 +100,10 @@ impl SignalSource for SimulatedSource {
         // O RSSI real é inteiro em dBm, então arredondamos para ser realista.
         let rssi_dbm = (self.baseline_dbm + self.rng.next_gaussian() * std).round();
 
-        Some(Sample {
+        Ok(Some(Sample {
             timestamp,
             rssi_dbm,
-        })
+        }))
     }
 }
 
@@ -112,7 +112,7 @@ mod tests {
     use super::*;
 
     fn collect_all(src: &mut impl SignalSource) -> Vec<Sample> {
-        std::iter::from_fn(|| src.next_sample()).collect()
+        std::iter::from_fn(|| src.next_sample().unwrap()).collect()
     }
 
     fn variance(xs: &[f64]) -> f64 {
@@ -132,7 +132,7 @@ mod tests {
     fn source_ends_after_total_samples() {
         let mut src = SimulatedSource::new(1).with_total_samples(5);
         assert_eq!(collect_all(&mut src).len(), 5);
-        assert!(src.next_sample().is_none());
+        assert!(src.next_sample().unwrap().is_none());
     }
 
     #[test]

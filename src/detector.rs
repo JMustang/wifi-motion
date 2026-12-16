@@ -126,7 +126,7 @@ mod tests {
             SimulatedSource::new(42).with_motion(Duration::from_secs(20)..Duration::from_secs(40));
         let mut det = MotionDetector::new(window, 2.5);
 
-        while let Some(s) = src.next_sample() {
+        while let Some(s) = src.next_sample().unwrap() {
             let Some(d) = det.push(&s) else { continue };
             let t = s.timestamp.as_secs_f64();
 

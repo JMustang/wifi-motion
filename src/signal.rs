@@ -1,4 +1,7 @@
+use std::io;
 use std::time::Duration;
+
+use thiserror::Error;
 
 /// Uma medição de sinal em um instante.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -9,9 +12,31 @@ pub struct Sample {
     pub rssi_dbm: f64,
 }
 
+/// Tudo que pode dar errado ao obter uma amostra.
+#[derive(Debug, Error)]
+pub enum SourceError {
+    #[error("falha ao executar `{command}`: {source}")]
+    Command {
+        command: &'static str,
+        #[source]
+        source: io::Error,
+    },
+
+    #[error("o comando terminou com erro ({0})")]
+    CommandFailed(String),
+
+    #[error("RSSI não encontrado na saída (o WiFi está conectado?)")]
+    RssiNotFound,
+
+    #[error("valor de RSSI inválido: {0:?}")]
+    InvalidRssi(String),
+}
+
 /// Qualquer coisa que produza amostras de sinal:
 /// simulador, placa WiFi real, ESP32...
 pub trait SignalSource {
-    /// Devolve a próxima amostra, ou `None` se a fonte terminou.
-    fn next_sample(&mut self) -> Option<Sample>;
+    /// - `Ok(Some(s))`: veio uma amostra.
+    /// - `Ok(None)`: a fonte terminou normalmente.
+    /// - `Err(e)`: algo deu errado.
+    fn next_sample(&mut self) -> Result<Option<Sample>, SourceError>;
 }
