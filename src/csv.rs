@@ -3,9 +3,12 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::signal::{Sample, SignalSource, SourceError};
+use crate::signal::{Label, LabeledSample, Sample, SignalSource, SourceError};
 
-const HEADER: &str = "timestamp_s,rssi_dbm";
+/// Formato atual (v2): com rótulo.
+const HEADER: &str = "timestamp_s,rssi_dbm,label";
+/// Formato antigo (v1): ainda aceito na leitura.
+const LEGACY_HEADER: &str = "timestamp_s,rssi_dbm";
 
 /// Grava amostras num arquivo CSV.
 pub struct CsvRecorder {
@@ -19,12 +22,23 @@ impl CsvRecorder {
         Ok(Self { writer })
     }
 
+    /// Grava uma amostra sem rótulo.
     pub fn write(&mut self, sample: &Sample) -> Result<(), SourceError> {
+        self.write_row(sample, None)
+    }
+
+    /// Grava uma amostra junto com o gabarito.
+    pub fn write_labeled(&mut self, sample: &Sample, label: Label) -> Result<(), SourceError> {
+        self.write_row(sample, Some(label))
+    }
+
+    fn write_row(&mut self, sample: &Sample, label: Option<Label>) -> Result<(), SourceError> {
         writeln!(
             self.writer,
-            "{:.3},{}",
+            "{:.3},{},{}",
             sample.timestamp.as_secs_f64(),
-            sample.rssi_dbm
+            sample.rssi_dbm,
+            label.map_or("", Label::as_str)
         )?;
         // Descarrega a cada amostra: se você der Ctrl+C, nada se perde.
         self.writer.flush()?;
@@ -32,9 +46,84 @@ impl CsvRecorder {
     }
 }
 
-/// Reproduz amostras gravadas em CSV.
+/// Lê todas as linhas de um CSV (v1 ou v2).
+pub fn read_labeled(reader: impl BufRead) -> Result<Vec<LabeledSample>, SourceError> {
+    let mut rows = Vec::new();
+
+    for (index, line) in reader.lines().enumerate() {
+        let line = line?;
+        let line_number = index + 1;
+        let trimmed = line.trim();
+
+        if trimmed.is_empty() {
+            continue;
+        }
+        if index == 0 && (trimmed == HEADER || trimmed == LEGACY_HEADER) {
+            continue;
+        }
+
+        rows.push(parse_line(trimmed, line_number)?);
+    }
+
+    Ok(rows)
+}
+
+/// Carrega um arquivo CSV com os rótulos (quando existirem).
+pub fn load_labeled(path: impl AsRef<Path>) -> Result<Vec<LabeledSample>, SourceError> {
+    read_labeled(BufReader::new(File::open(path)?))
+}
+
+fn parse_line(line: &str, line_number: usize) -> Result<LabeledSample, SourceError> {
+    let invalid = |reason: &str| SourceError::InvalidCsv {
+        line: line_number,
+        reason: reason.to_string(),
+    };
+
+    let mut fields = line.split(',');
+    let timestamp_field = fields.next().unwrap_or("");
+    let rssi_field = fields
+        .next()
+        .ok_or_else(|| invalid("esperava pelo menos duas colunas separadas por vírgula"))?;
+    let label_field = fields.next().map(str::trim).unwrap_or("");
+
+    if fields.next().is_some() {
+        return Err(invalid("colunas demais"));
+    }
+
+    let seconds: f64 = timestamp_field
+        .trim()
+        .parse()
+        .map_err(|_| invalid("timestamp não é um número"))?;
+    let rssi_dbm: f64 = rssi_field
+        .trim()
+        .parse()
+        .map_err(|_| invalid("rssi não é um número"))?;
+
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err(invalid("timestamp deve ser um número não negativo"));
+    }
+
+    let label = if label_field.is_empty() {
+        None
+    } else {
+        Some(
+            Label::parse(label_field)
+                .ok_or_else(|| invalid("label deve ser `still` ou `motion`"))?,
+        )
+    };
+
+    Ok(LabeledSample {
+        sample: Sample {
+            timestamp: Duration::from_secs_f64(seconds),
+            rssi_dbm,
+        },
+        label,
+    })
+}
+
+/// Reproduz amostras gravadas em CSV (ignora os rótulos).
 pub struct ReplaySource {
-    samples: std::vec::IntoIter<Sample>,
+    rows: std::vec::IntoIter<LabeledSample>,
 }
 
 impl ReplaySource {
@@ -44,61 +133,16 @@ impl ReplaySource {
     }
 
     pub fn from_reader(reader: impl BufRead) -> Result<Self, SourceError> {
-        let mut samples = Vec::new();
-
-        for (index, line) in reader.lines().enumerate() {
-            let line = line?;
-            let line_number = index + 1;
-
-            // Pula o cabeçalho e linhas em branco.
-            if index == 0 && line.trim() == HEADER {
-                continue;
-            }
-            if line.trim().is_empty() {
-                continue;
-            }
-
-            samples.push(parse_line(&line, line_number)?);
-        }
-
+        let rows = read_labeled(reader)?;
         Ok(Self {
-            samples: samples.into_iter(),
+            rows: rows.into_iter(),
         })
     }
 }
 
-fn parse_line(line: &str, line_number: usize) -> Result<Sample, SourceError> {
-    let invalid = |reason: &str| SourceError::InvalidCsv {
-        line: line_number,
-        reason: reason.to_string(),
-    };
-
-    let (ts, rssi) = line
-        .split_once(',')
-        .ok_or_else(|| invalid("esperava duas colunas separadas por vírgula"))?;
-
-    let seconds: f64 = ts
-        .trim()
-        .parse()
-        .map_err(|_| invalid("timestamp não é um número"))?;
-    let rssi_dbm: f64 = rssi
-        .trim()
-        .parse()
-        .map_err(|_| invalid("rssi não é um número"))?;
-
-    if !seconds.is_finite() || seconds < 0.0 {
-        return Err(invalid("timestamp deve ser um número não negativo"));
-    }
-
-    Ok(Sample {
-        timestamp: Duration::from_secs_f64(seconds),
-        rssi_dbm,
-    })
-}
-
 impl SignalSource for ReplaySource {
     fn next_sample(&mut self) -> Result<Option<Sample>, SourceError> {
-        Ok(self.samples.next())
+        Ok(self.rows.next().map(|row| row.sample))
     }
 }
 
@@ -145,6 +189,34 @@ mod tests {
     }
 
     #[test]
+    fn legacy_format_has_no_labels() {
+        let rows = read_labeled(Cursor::new("timestamp_s,rssi_dbm\n0.0,-41\n")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, None);
+    }
+
+    #[test]
+    fn reads_labels_from_new_format() {
+        let text = "timestamp_s,rssi_dbm,label\n0.0,-41,still\n0.2,-44,motion\n0.4,-44,\n";
+        let rows = read_labeled(Cursor::new(text)).unwrap();
+
+        assert_eq!(rows[0].label, Some(Label::Still));
+        assert_eq!(rows[1].label, Some(Label::Motion));
+        assert_eq!(rows[2].label, None);
+    }
+
+    #[test]
+    fn rejects_unknown_label() {
+        let err = read_labeled(Cursor::new("0.0,-41,walking\n")).unwrap_err();
+        assert!(matches!(err, SourceError::InvalidCsv { line: 1, .. }));
+    }
+
+    #[test]
+    fn rejects_too_many_columns() {
+        assert!(read_labeled(Cursor::new("0.0,-41,still,extra\n")).is_err());
+    }
+
+    #[test]
     fn recorder_output_can_be_replayed() {
         let path = std::env::temp_dir().join("wifi_motion_roundtrip_test.csv");
 
@@ -166,6 +238,41 @@ mod tests {
 
         let mut src = ReplaySource::from_path(&path).unwrap();
         assert_eq!(collect_all(&mut src), original);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn labeled_round_trip_keeps_labels() {
+        let path = std::env::temp_dir().join("wifi_motion_labeled_roundtrip_test.csv");
+
+        let first = Sample {
+            timestamp: Duration::from_millis(0),
+            rssi_dbm: -41.0,
+        };
+        let second = Sample {
+            timestamp: Duration::from_millis(200),
+            rssi_dbm: -44.0,
+        };
+
+        let mut rec = CsvRecorder::create(&path).unwrap();
+        rec.write_labeled(&first, Label::Still).unwrap();
+        rec.write_labeled(&second, Label::Motion).unwrap();
+
+        let rows = load_labeled(&path).unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                LabeledSample {
+                    sample: first,
+                    label: Some(Label::Still)
+                },
+                LabeledSample {
+                    sample: second,
+                    label: Some(Label::Motion)
+                },
+            ]
+        );
 
         std::fs::remove_file(&path).ok();
     }

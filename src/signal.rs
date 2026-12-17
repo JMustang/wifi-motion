@@ -12,6 +12,37 @@ pub struct Sample {
     pub rssi_dbm: f64,
 }
 
+/// O gabarito: o que realmente estava acontecendo na sala.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Label {
+    Still,
+    Motion,
+}
+
+impl Label {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Label::Still => "still",
+            Label::Motion => "motion",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Label> {
+        match text {
+            "still" => Some(Label::Still),
+            "motion" => Some(Label::Motion),
+            _ => None,
+        }
+    }
+}
+
+/// Amostra com gabarito opcional (capturas antigas não têm rótulo).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LabeledSample {
+    pub sample: Sample,
+    pub label: Option<Label>,
+}
+
 /// Tudo que pode dar errado ao obter uma amostra.
 #[derive(Debug, Error)]
 pub enum SourceError {
@@ -25,6 +56,12 @@ pub enum SourceError {
     #[error("o comando terminou com erro ({0})")]
     CommandFailed(String),
 
+    #[error("RSSI não encontrado na saída (o WiFi está conectado?)")]
+    RssiNotFound,
+
+    #[error("valor de RSSI inválido: {0:?}")]
+    InvalidRssi(String),
+
     #[error("nenhuma interface WiFi encontrada")]
     NoInterface,
 
@@ -33,12 +70,6 @@ pub enum SourceError {
 
     #[error("linha {line} do CSV inválida: {reason}")]
     InvalidCsv { line: usize, reason: String },
-
-    #[error("RSSI não encontrado na saída (o WiFi está conectado?)")]
-    RssiNotFound,
-
-    #[error("valor de RSSI inválido: {0:?}")]
-    InvalidRssi(String),
 }
 
 /// Qualquer coisa que produza amostras de sinal:
