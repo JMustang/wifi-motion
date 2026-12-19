@@ -2,31 +2,81 @@ use std::collections::VecDeque;
 
 use crate::signal::Sample;
 
+/// O que é calculado sobre a janela de amostras.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// Variância populacional do RSSI.
+    Variance,
+    /// Maior RSSI menos menor RSSI.
+    Range,
+    /// Número de vezes que o RSSI mudou de uma amostra para a seguinte.
+    Changes,
+}
+
+impl Feature {
+    pub const ALL: [Feature; 3] = [Feature::Variance, Feature::Range, Feature::Changes];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Feature::Variance => "variance",
+            Feature::Range => "range",
+            Feature::Changes => "changes",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Feature> {
+        Feature::ALL.into_iter().find(|f| f.name() == text)
+    }
+
+    fn compute(self, values: &VecDeque<f64>) -> f64 {
+        match self {
+            Feature::Variance => variance(values),
+            Feature::Range => {
+                let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+                max - min
+            }
+            Feature::Changes => values
+                .iter()
+                .zip(values.iter().skip(1))
+                .filter(|(a, b)| a != b)
+                .count() as f64,
+        }
+    }
+}
+
 /// Resultado da análise de uma janela cheia de amostras.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Detection {
-    /// Variância do RSSI na janela atual.
-    pub variance: f64,
-    /// `true` se a variância passou do limiar.
+    /// Valor da característica escolhida para a janela atual.
+    pub score: f64,
+    /// `true` se o valor passou do limiar.
     pub moving: bool,
 }
 
-/// Detecta movimento medindo a variância do RSSI numa janela deslizante.
+/// Detecta movimento medindo uma característica do RSSI numa janela deslizante.
 pub struct MotionDetector {
     window: VecDeque<f64>,
     capacity: usize,
     threshold: f64,
+    feature: Feature,
 }
 
 impl MotionDetector {
-    /// `capacity`: quantas amostras cabem na janela (mínimo 2).
-    /// `threshold`: variância acima da qual consideramos movimento.
+    /// Detector clássico, baseado em variância.
     pub fn new(capacity: usize, threshold: f64) -> Self {
+        Self::with_feature(capacity, threshold, Feature::Variance)
+    }
+
+    /// `capacity`: quantas amostras cabem na janela (mínimo 2).
+    /// `threshold`: valor acima do qual consideramos movimento.
+    pub fn with_feature(capacity: usize, threshold: f64, feature: Feature) -> Self {
         assert!(capacity >= 2, "a janela precisa de pelo menos 2 amostras");
         Self {
             window: VecDeque::with_capacity(capacity),
             capacity,
             threshold,
+            feature,
         }
     }
 
@@ -42,10 +92,10 @@ impl MotionDetector {
             return None;
         }
 
-        let variance = variance(&self.window);
+        let score = self.feature.compute(&self.window);
         Some(Detection {
-            variance,
-            moving: variance > self.threshold,
+            score,
+            moving: score > self.threshold,
         })
     }
 }
@@ -71,6 +121,14 @@ mod tests {
         }
     }
 
+    fn feed(det: &mut MotionDetector, values: &[f64]) -> Option<Detection> {
+        let mut last = None;
+        for &v in values {
+            last = det.push(&sample(v));
+        }
+        last
+    }
+
     #[test]
     fn returns_none_until_window_is_full() {
         let mut det = MotionDetector::new(3, 1.0);
@@ -82,12 +140,8 @@ mod tests {
     #[test]
     fn constant_signal_has_zero_variance() {
         let mut det = MotionDetector::new(4, 1.0);
-        let mut last = None;
-        for _ in 0..4 {
-            last = det.push(&sample(-55.0));
-        }
-        let d = last.unwrap();
-        assert_eq!(d.variance, 0.0);
+        let d = feed(&mut det, &[-55.0; 4]).unwrap();
+        assert_eq!(d.score, 0.0);
         assert!(!d.moving);
     }
 
@@ -95,28 +149,43 @@ mod tests {
     fn computes_known_variance() {
         // [1, 2, 3, 4]: média 2.5, desvios² = 2.25, 0.25, 0.25, 2.25 -> 5.0 / 4 = 1.25
         let mut det = MotionDetector::new(4, 1.0);
-        let mut last = None;
-        for v in [1.0, 2.0, 3.0, 4.0] {
-            last = det.push(&sample(v));
-        }
-        let d = last.unwrap();
-        assert!((d.variance - 1.25).abs() < 1e-12);
+        let d = feed(&mut det, &[1.0, 2.0, 3.0, 4.0]).unwrap();
+        assert!((d.score - 1.25).abs() < 1e-12);
         assert!(d.moving); // 1.25 > 1.0
     }
 
     #[test]
     fn old_samples_leave_the_window() {
         let mut det = MotionDetector::new(3, 1.0);
-        // Começa instável...
-        for v in [-40.0, -70.0, -40.0] {
-            det.push(&sample(v));
+        feed(&mut det, &[-40.0, -70.0, -40.0]);
+        // Depois de 3 amostras iguais, o passado foi esquecido.
+        let d = feed(&mut det, &[-55.0; 3]).unwrap();
+        assert_eq!(d.score, 0.0);
+    }
+
+    #[test]
+    fn range_is_max_minus_min() {
+        let mut det = MotionDetector::with_feature(3, 1.0, Feature::Range);
+        let d = feed(&mut det, &[-44.0, -45.0, -43.0]).unwrap();
+        assert_eq!(d.score, 2.0);
+        assert!(d.moving);
+    }
+
+    #[test]
+    fn changes_counts_transitions() {
+        // -44 -> -44 (não), -44 -> -45 (sim), -45 -> -44 (sim)
+        let mut det = MotionDetector::with_feature(4, 1.0, Feature::Changes);
+        let d = feed(&mut det, &[-44.0, -44.0, -45.0, -44.0]).unwrap();
+        assert_eq!(d.score, 2.0);
+        assert!(d.moving);
+    }
+
+    #[test]
+    fn feature_names_round_trip() {
+        for f in Feature::ALL {
+            assert_eq!(Feature::parse(f.name()), Some(f));
         }
-        // ...e estabiliza. Depois de 3 amostras iguais, o passado foi esquecido.
-        let mut last = None;
-        for _ in 0..3 {
-            last = det.push(&sample(-55.0));
-        }
-        assert_eq!(last.unwrap().variance, 0.0);
+        assert_eq!(Feature::parse("banana"), None);
     }
 
     #[test]
@@ -132,17 +201,13 @@ mod tests {
 
             // Só conferimos janelas inteiramente dentro de um período,
             // porque nas transições a janela mistura os dois regimes.
-            if t < 20.0 || t >= 42.0 {
-                assert!(
-                    !d.moving,
-                    "falso positivo em t={t}s (var={:.2})",
-                    d.variance
-                );
+            if !(20.0..42.0).contains(&t) {
+                assert!(!d.moving, "falso positivo em t={t}s (score={:.2})", d.score);
             } else if (22.0..40.0).contains(&t) {
                 assert!(
                     d.moving,
-                    "movimento perdido em t={t}s (var={:.2})",
-                    d.variance
+                    "movimento perdido em t={t}s (score={:.2})",
+                    d.score
                 );
             }
         }

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use wifi_motion::corewlan::CoreWlanSource;
 use wifi_motion::csv::{CsvRecorder, ReplaySource, load_labeled};
-use wifi_motion::detector::MotionDetector;
+use wifi_motion::detector::{Feature, MotionDetector};
 use wifi_motion::eval::{Evaluation, evaluate};
 use wifi_motion::mac::MacWifiSource;
 use wifi_motion::protocol::Protocol;
@@ -25,8 +25,8 @@ fn run(
 
         let status = match detector.push(&sample) {
             None => "aquecendo...".to_string(),
-            Some(d) if d.moving => format!("MOVIMENTO (var {:.1})", d.variance),
-            Some(d) => format!("parado (var {:.1})", d.variance),
+            Some(d) if d.moving => format!("MOVIMENTO (score {:.1})", d.score),
+            Some(d) => format!("parado (score {:.1})", d.score),
         };
         println!(
             "{:>6.1}s  {:>5.0} dBm  {}",
@@ -98,14 +98,15 @@ fn load_with_labels(path: &str) -> Result<Option<Vec<LabeledSample>>, SourceErro
 
 fn print_table_header() {
     println!(
-        "{:>7} {:>9} | {:>5} {:>5} {:>5} {:>5} | {:>7} {:>12}",
-        "janela", "limiar", "TP", "FP", "TN", "FN", "recall", "falso alarme"
+        "{:>9} {:>7} {:>7} | {:>5} {:>5} {:>5} {:>5} | {:>7} {:>12}",
+        "feature", "janela", "limiar", "TP", "FP", "TN", "FN", "recall", "falso alarme"
     );
 }
 
-fn print_table_row(window: usize, threshold: f64, e: &Evaluation) {
+fn print_table_row(feature: Feature, window: usize, threshold: f64, e: &Evaluation) {
     println!(
-        "{:>7} {:>9.2} | {:>5} {:>5} {:>5} {:>5} | {:>6.0}% {:>11.0}%",
+        "{:>9} {:>7} {:>7.2} | {:>5} {:>5} {:>5} {:>5} | {:>6.0}% {:>11.0}%",
+        feature.name(),
         window,
         threshold,
         e.true_positives,
@@ -117,29 +118,47 @@ fn print_table_row(window: usize, threshold: f64, e: &Evaluation) {
     );
 }
 
-fn eval_command(path: &str, window: usize, threshold: f64) -> Result<(), SourceError> {
+fn eval_command(
+    path: &str,
+    window: usize,
+    threshold: f64,
+    feature: Feature,
+) -> Result<(), SourceError> {
     let Some(data) = load_with_labels(path)? else {
         return Ok(());
     };
 
-    let result = evaluate(&data, MotionDetector::new(window, threshold), GUARD);
+    let detector = MotionDetector::with_feature(window, threshold, feature);
+    let result = evaluate(&data, detector, GUARD);
     print_table_header();
-    print_table_row(window, threshold, &result);
+    print_table_row(feature, window, threshold, &result);
     println!("(amostras ignoradas: {})", result.skipped);
     Ok(())
 }
 
-/// Testa várias combinações de janela e limiar de uma vez.
+/// Limiares que fazem sentido para a escala de cada característica.
+fn thresholds_for(feature: Feature) -> &'static [f64] {
+    match feature {
+        Feature::Variance => &[0.3, 0.5, 1.0, 2.0],
+        Feature::Range => &[0.0, 1.0, 2.0],
+        Feature::Changes => &[0.0, 1.0, 2.0, 4.0],
+    }
+}
+
+/// Testa várias combinações de característica, janela e limiar de uma vez.
 fn sweep_command(path: &str) -> Result<(), SourceError> {
     let Some(data) = load_with_labels(path)? else {
         return Ok(());
     };
 
     print_table_header();
-    for window in [10, 25, 40] {
-        for threshold in [0.3, 0.5, 1.0, 2.0, 3.0] {
-            let result = evaluate(&data, MotionDetector::new(window, threshold), GUARD);
-            print_table_row(window, threshold, &result);
+    for feature in Feature::ALL {
+        for window in [10, 25, 40] {
+            for &threshold in thresholds_for(feature) {
+                let detector = MotionDetector::with_feature(window, threshold, feature);
+                let result = evaluate(&data, detector, GUARD);
+                print_table_row(feature, window, threshold, &result);
+            }
         }
     }
     Ok(())
@@ -171,7 +190,12 @@ fn main() -> Result<(), SourceError> {
                 .unwrap_or(25usize)
                 .max(2);
             let threshold = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1.0f64);
-            eval_command(path, window, threshold)
+            let feature = args
+                .get(4)
+                .map(String::as_str)
+                .and_then(Feature::parse)
+                .unwrap_or(Feature::Variance);
+            eval_command(path, window, threshold, feature)
         }
         Some("--sweep") => sweep_command(path),
         Some("--profiler") => run(MacWifiSource::new(), MotionDetector::new(10, 2.5), None),
