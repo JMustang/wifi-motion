@@ -1,6 +1,7 @@
 use std::thread;
 use std::time::Duration;
 
+use wifi_motion::calibrate::calibrate;
 use wifi_motion::corewlan::CoreWlanSource;
 use wifi_motion::csv::{CsvRecorder, ReplaySource, load_labeled};
 use wifi_motion::detector::{Feature, MotionDetector};
@@ -12,6 +13,9 @@ use wifi_motion::sim::SimulatedSource;
 
 /// Amostras a menos de 3 s de uma troca de fase não entram na avaliação.
 const GUARD: Duration = Duration::from_secs(3);
+
+/// Tamanhos de janela testados no sweep e na validação cruzada.
+const WINDOWS: [usize; 3] = [10, 25, 40];
 
 fn run(
     mut source: impl SignalSource,
@@ -153,11 +157,68 @@ fn sweep_command(path: &str) -> Result<(), SourceError> {
 
     print_table_header();
     for feature in Feature::ALL {
-        for window in [10, 25, 40] {
+        for window in WINDOWS {
             for &threshold in thresholds_for(feature) {
                 let detector = MotionDetector::with_feature(window, threshold, feature);
                 let result = evaluate(&data, detector, GUARD);
                 print_table_row(feature, window, threshold, &result);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Mostra o limiar que a calibração escolhe para um arquivo.
+fn calibrate_command(
+    path: &str,
+    window: usize,
+    feature: Feature,
+    margin: f64,
+) -> Result<(), SourceError> {
+    let Some(data) = load_with_labels(path)? else {
+        return Ok(());
+    };
+
+    match calibrate(&data, window, feature, margin, GUARD) {
+        Some(cal) => {
+            println!("Característica:       {}", cal.feature.name());
+            println!("Janela:               {} amostras", cal.window);
+            println!("Janelas de repouso:   {}", cal.windows_used);
+            println!("Maior score no repouso: {:.3}", cal.max_still_score);
+            println!("Margem:               {margin:+.3}");
+            println!("Limiar calibrado:     {:.3}", cal.threshold);
+        }
+        None => println!("Poucos dados de repouso rotulados para calibrar com janela {window}."),
+    }
+    Ok(())
+}
+
+/// Calibra num arquivo e avalia em outros, que o limiar nunca viu.
+fn cross_command(margin: f64, cal_path: &str, test_paths: &[String]) -> Result<(), SourceError> {
+    let Some(cal_data) = load_with_labels(cal_path)? else {
+        return Ok(());
+    };
+
+    for test_path in test_paths {
+        let Some(test_data) = load_with_labels(test_path)? else {
+            continue;
+        };
+
+        println!("\n=== calibrado em {cal_path} (margem {margin:+.2}), testado em {test_path} ===");
+        print_table_header();
+
+        for feature in Feature::ALL {
+            for window in WINDOWS {
+                let Some(cal) = calibrate(&cal_data, window, feature, margin, GUARD) else {
+                    println!(
+                        "{:>9} {:>7}   (poucos dados de repouso para calibrar)",
+                        feature.name(),
+                        window
+                    );
+                    continue;
+                };
+                let result = evaluate(&test_data, cal.detector(), GUARD);
+                print_table_row(feature, window, cal.threshold, &result);
             }
         }
     }
@@ -198,6 +259,28 @@ fn main() -> Result<(), SourceError> {
             eval_command(path, window, threshold, feature)
         }
         Some("--sweep") => sweep_command(path),
+        Some("--calibrate") => {
+            let window = args
+                .get(2)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(25usize)
+                .max(2);
+            let feature = args
+                .get(3)
+                .map(String::as_str)
+                .and_then(Feature::parse)
+                .unwrap_or(Feature::Changes);
+            let margin = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.0f64);
+            calibrate_command(path, window, feature, margin)
+        }
+        Some("--cross") => {
+            let margin = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0f64);
+            let Some(cal_path) = args.get(2) else {
+                println!("uso: --cross <margem> <arquivo_calibracao> <arquivo_teste>...");
+                return Ok(());
+            };
+            cross_command(margin, cal_path, &args[3..])
+        }
         Some("--profiler") => run(MacWifiSource::new(), MotionDetector::new(10, 2.5), None),
         _ => {
             let source = SimulatedSource::new(42)

@@ -1,3 +1,4 @@
+pub mod calibrate;
 pub mod corewlan;
 pub mod csv;
 pub mod detector;

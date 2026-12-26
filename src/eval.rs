@@ -49,7 +49,7 @@ fn ratio(numerator: u32, denominator: u32) -> f64 {
 }
 
 /// Instantes em que o rótulo muda de um valor para outro.
-fn transitions(data: &[LabeledSample]) -> Vec<Duration> {
+pub fn transitions(data: &[LabeledSample]) -> Vec<Duration> {
     data.windows(2)
         .filter_map(|pair| match (pair[0].label, pair[1].label) {
             (Some(a), Some(b)) if a != b => Some(pair[1].sample.timestamp),
