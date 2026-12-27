@@ -1,5 +1,7 @@
 # wifi-motion
 
+![wifimotion](wifi-Motion.png)
+
 Detecção de movimentos usando variações no sinal Wi-Fi (RSSI).
 
 Este projeto é uma prova de conceito escrita em Rust. Ele coleta o RSSI da
