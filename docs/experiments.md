@@ -178,3 +178,29 @@ cargo run -- --eval data/sessionN.csv 25 2 changes
 cargo run -- --calibrate data/session4.csv 25 changes 0
 cargo run -- --cross 0 data/session4.csv data/session6.csv data/session5.csv
 ```
+
+## Capítulo 4b: calibração e validação cruzada
+
+Calibração: limiar = maior score observado em janelas inteiramente em repouso
+(fora da faixa de guarda) na sessão 4. Resultado para `changes`, janela 25: limiar 6,0
+(198 janelas de repouso). Teste em sessões que não participaram da calibração.
+
+**Session6** (ventilador desligado, mesma posição da sessão 4). O ventilador
+estava ligado nos primeiros segundos da gravação **(preencher: quantos?)**.
+
+| Configuração | Sessão 4 (controle) | Sessão 6 (cega) | Sessão 5 | Sessão 2 (ventilador) |
+|---|---|---|---|---|
+| range, janela 25 | 51% / 0% | 15% / 0% | 32% / 0% | 30% / 49% |
+| range, janela 40 | 58% / 6% | 21% / 0% | 47% / 0% | 48% / 72% |
+| changes, janela 25 | 14% / 0% | 8% / 0% | 5% / 0% | 10% / 5% |
+| changes, janela 40 | 35% / 0% | 29% / 0% | 6% / 0% | 28% / 17% |
+| variance, janela 40 | 33% / 0% | 18% / 0% | 15% / 0% | 48% / 71% |
+
+(recall / falso alarme)
+
+Achados:
+- Falso alarme 0% em todas as linhas das sessões 5 e 6: a calibração generaliza nesse aspecto.
+- O recall em dados novos fica em 15% a 30%, bem abaixo das melhores linhas do `--sweep` (que escolhiam parâmetros nos próprios dados).
+- A comparação entre geometrias (sessões 3, 4 e 5) não se sustenta: o `range` janela 40 pegou 47% na sessão 5 (outro quarto, pulando) e 21% na sessão 6 (na linha direta). A variação entre gravações é do tamanho do efeito medido.
+- Na sessão 4, o `range` janela 40 teve 13 falsos alarmes mesmo calibrado nela: são janelas logo após uma fase de movimento (atraso da janela), contadas como erro pela avaliação atual.
+- Com ventilador (sessão 2), `changes` janela 25 manteve 5% de falso alarme; `variance` e `range` ficaram entre 49% e 72%. Hipótese: um degrau de 3 dB conta como uma troca, mas dispara variância e `range` por inteiro. Não testada.
